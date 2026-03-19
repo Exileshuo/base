@@ -1,3 +1,4 @@
+
 import os
 
 import torch
@@ -69,7 +70,6 @@ class RP_Attention(nn.Module):
         self.device = args.device
         self.weights = nn.Parameter(torch.rand(self.num_score).to(self.device))
         self.weights.data /= self.weights.data.sum()
-
         self.conv = CustomConv2d(in_channels=3, out_channels=1)
         self.convs = nn.ModuleList([self.conv for _ in range(self.num_score)])
 
@@ -124,34 +124,13 @@ class Multimodal_Attention(nn.Module):
         return joint_embed, img_weight, ph_weight
 
 
-class StaticDynamicFusion(nn.Module):
-    def __init__(self, embed_dim):
-        super().__init__()
-        self.gate = nn.Sequential(
-            nn.Linear(embed_dim * 2, embed_dim),
-            nn.ReLU(),
-            nn.Linear(embed_dim, 2),
-        )
-
-    def forward(self, static_embed, dyn_embed):
-        gate_logits = self.gate(torch.cat([static_embed, dyn_embed], dim=1))
-        weights = F.softmax(gate_logits, dim=1)
-        joint = weights[:, :1] * static_embed + weights[:, 1:2] * dyn_embed
-        avg_static = weights[:, 0].mean()
-        avg_dyn = weights[:, 1].mean()
-        return joint, avg_static, avg_dyn
-
-
 class MM_GTUNets(nn.Module):
-    def __init__(self, args, fold, dyn_in_dim=None):
+    def __init__(self, args, fold):
         super().__init__()
         self.args = args
         self.fold = fold
         self.device = args.device
-        self.dropout = args.dropout
         self.edge_drop = args.edge_drop
-        self.use_dyn = bool(getattr(args, 'use_dyn', False) and dyn_in_dim is not None and dyn_in_dim > 0)
-        self.dyn_in_dim = dyn_in_dim
 
         self.load_pretrain = True
         self.vae_loaded = False
@@ -177,18 +156,6 @@ class MM_GTUNets(nn.Module):
             dropout=args.dropout,
         )
 
-        if self.use_dyn:
-            self.dyn_encoder = nn.Sequential(
-                nn.Linear(dyn_in_dim, args.dyn_hidden),
-                nn.ReLU(),
-                nn.Dropout(args.dropout),
-                nn.Linear(args.dyn_hidden, args.out),
-            )
-            self.sd_fusion = StaticDynamicFusion(args.out)
-        else:
-            self.dyn_encoder = None
-            self.sd_fusion = None
-
         self.clf = nn.Sequential(
             nn.Linear(args.out, 256),
             nn.ReLU(),
@@ -198,27 +165,18 @@ class MM_GTUNets(nn.Module):
 
         self.img_weight = None
         self.ph_weight = None
-        self.static_weight = None
-        self.dyn_weight = None
+        self.static_weight = torch.tensor(1.0, device=self.device)
+        self.dyn_weight = torch.tensor(0.0, device=self.device)
 
     def setup_vae_pretrain(self):
         self.vae = VAE(self.args)
-        self.init_vae_optimizer()
-        self.init_vae_save_path()
-        self.init_vae_early_stop()
+        self.vae_optimizer = torch.optim.Adam(self.vae.parameters(), lr=self.args.vae_lr, weight_decay=5e-4)
+        self.vae_save_path = self.args.ckpt_path + f"/fold{self.fold}_pretrain.pth"
+        self.early_stopping = EarlyStopping(patience=self.args.early_stop, verbose=True)
 
     def setup_attention(self):
         self.rp_attention = RP_Attention(self.args)
         self.mm_attention = Multimodal_Attention(self.args)
-
-    def init_vae_save_path(self):
-        self.vae_save_path = self.args.ckpt_path + f"/fold{self.fold}_pretrain.pth"
-
-    def init_vae_optimizer(self):
-        self.vae_optimizer = torch.optim.Adam(self.vae.parameters(), lr=self.args.vae_lr, weight_decay=5e-4)
-
-    def init_vae_early_stop(self):
-        self.early_stopping = EarlyStopping(patience=self.args.early_stop, verbose=True)
 
     def load_vae(self):
         if self.vae_loaded:
@@ -237,17 +195,14 @@ class MM_GTUNets(nn.Module):
         for epoch in range(3000):
             self.vae.train()
             self.vae_optimizer.zero_grad()
-            with torch.set_grad_enabled(True):
-                _, loss = self.vae(ph_features)
+            _, loss = self.vae(ph_features)
             loss.backward()
             self.vae_optimizer.step()
 
             if epoch % 100 == 0:
-                print(
-                    "Epoch: {},\tlr: {:.5f},\tloss: {:.5f}".format(
-                        epoch, self.vae_optimizer.param_groups[0]['lr'], loss.item()
-                    )
-                )
+                print("Epoch: {},\tlr: {:.5f},\tloss: {:.5f}".format(
+                    epoch, self.vae_optimizer.param_groups[0]['lr'], loss.item()
+                ))
             if best_loss > loss.item():
                 best_loss = loss.item()
                 best_epo = epoch
@@ -263,23 +218,6 @@ class MM_GTUNets(nn.Module):
         self.vae_loaded = False
         print(f"\r\n => Fold {self.fold} best pretrain vae loss {best_loss:.5f}, epoch {best_epo}\n")
 
-    def create_rp_graph(self, affinity_graphs):
-        rp_graph, value = self.rp_attention(affinity_graphs)
-        return rp_graph, value
-
-    def cal_graph_loss(self, img_embed, ph_embed):
-        L = torch.diagflat(torch.sum(self.fused_graph, -1)) - self.fused_graph
-        img_smh_loss = self.cal_smh_loss(img_embed, L)
-        ph_smh_loss = self.cal_smh_loss(ph_embed, L)
-        deg_loss = self.cal_deg_loss()
-
-        img_loss = self.args.smh * img_smh_loss + self.args.deg * deg_loss
-        ph_loss = self.args.smh * ph_smh_loss + self.args.deg * deg_loss
-        reward_loss = self.cal_reward_loss()
-
-        graph_loss = self.img_weight * img_loss + self.ph_weight * (ph_loss + reward_loss)
-        return graph_loss
-
     def cal_smh_loss(self, embed, laplacian):
         denom = torch.prod(torch.tensor(self.fused_graph.shape, dtype=torch.float32, device=self.device))
         return torch.trace(torch.mm(embed.T, torch.mm(laplacian, embed))) / denom
@@ -287,38 +225,33 @@ class MM_GTUNets(nn.Module):
     def cal_deg_loss(self):
         one = torch.ones(self.fused_graph.size(-1), device=self.device)
         degree = torch.mm(self.fused_graph, one.unsqueeze(-1)) + 1e-5
-        deg_loss = torch.sum(torch.log(degree)) / self.fused_graph.shape[-1]
-        return deg_loss
+        return torch.sum(torch.log(degree)) / self.fused_graph.shape[-1]
 
     def cal_reward_loss(self):
         return self.args.val * (1.0 / (self.value + 1e-5))
 
-    def build_similarity_graph(self, img_features, ph_latent, dyn_features=None):
-        static_fused = torch.cat((img_features, ph_latent), dim=1)
-        static_sim = cal_feature_sim(static_fused)
+    def cal_graph_loss(self, img_embed, ph_embed):
+        L = torch.diagflat(torch.sum(self.fused_graph, -1)) - self.fused_graph
+        img_smh_loss = self.cal_smh_loss(img_embed, L)
+        ph_smh_loss = self.cal_smh_loss(ph_embed, L)
+        deg_loss = self.cal_deg_loss()
+        img_loss = self.args.smh * img_smh_loss + self.args.deg * deg_loss
+        ph_loss = self.args.smh * ph_smh_loss + self.args.deg * deg_loss
+        reward_loss = self.cal_reward_loss()
+        return self.img_weight * img_loss + self.ph_weight * (ph_loss + reward_loss)
 
-        if self.use_dyn and dyn_features is not None:
-            dyn_sim = cal_feature_sim(dyn_features)
-            total_alpha = self.args.static_graph_alpha + self.args.dyn_graph_alpha + 1e-8
-            static_alpha = self.args.static_graph_alpha / total_alpha
-            dyn_alpha = self.args.dyn_graph_alpha / total_alpha
-            fused_sim = static_alpha * static_sim + dyn_alpha * dyn_sim
-        else:
-            fused_sim = static_sim
-        return fused_sim
-
-    def forward(self, img_features, ph_features, affinity_graphs, dyn_features=None):
+    def forward(self, img_features, ph_features, affinity_graphs):
         img_features = img_features.to(self.device)
         ph_features = ph_features.to(self.device)
         affinity_graphs = affinity_graphs.to(self.device)
-        dyn_features = dyn_features.to(self.device) if dyn_features is not None else None
 
         if self.load_pretrain:
             self.load_vae()
         ph_latent, _ = self.vae(ph_features)
 
-        self.rp_graph, self.value = self.create_rp_graph(affinity_graphs)
-        self.fused_sim = self.build_similarity_graph(img_features, ph_latent, dyn_features)
+        self.rp_graph, self.value = self.rp_attention(affinity_graphs)
+        static_fused = torch.cat((img_features, ph_latent), dim=1)
+        self.fused_sim = cal_feature_sim(static_fused)
         self.fused_graph = self.fused_sim * self.rp_graph
 
         fused_index, fused_attr = dense_to_sparse(self.fused_graph)
@@ -330,15 +263,7 @@ class MM_GTUNets(nn.Module):
 
         img_embed = self.img_unet(img_features, fused_index, fused_attr)
         ph_embed = self.ph_unet(ph_latent, fused_index, fused_attr)
-        static_joint, self.img_weight, self.ph_weight = self.mm_attention(img_embed, ph_embed)
-
-        if self.use_dyn and dyn_features is not None:
-            dyn_embed = self.dyn_encoder(dyn_features)
-            self.joint_embed, self.static_weight, self.dyn_weight = self.sd_fusion(static_joint, dyn_embed)
-        else:
-            self.joint_embed = static_joint
-            self.static_weight = torch.tensor(1.0, device=self.device)
-            self.dyn_weight = torch.tensor(0.0, device=self.device)
+        self.joint_embed, self.img_weight, self.ph_weight = self.mm_attention(img_embed, ph_embed)
 
         graph_loss = self.cal_graph_loss(img_embed, ph_embed)
         outputs = self.clf(self.joint_embed)
