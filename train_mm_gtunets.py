@@ -10,6 +10,7 @@ from tensorboardX import SummaryWriter
 from model.mm_gtunets import MM_GTUNets
 from model.rp_graph import create_reward_penalty_graph
 from opt import OptInit
+from utils.dyn_utils import fit_transform_dynamic_features, load_or_build_dynamic_raw_features
 from utils.mydataloader import MyDataloader
 from utils.tools import EarlyStopping, feature_selection, print_result, save_result
 
@@ -110,8 +111,8 @@ def make_early_stop_value(metric_dict):
     return -metric_dict["bacc"]
 
 
-def run_forward(model, x_fold, ph_features, affinity_graphs, index=None):
-    outputs, graph_loss = model(x_fold, ph_features, affinity_graphs)
+def run_forward(model, x_fold, ph_features, affinity_graphs, dyn_fold, index=None):
+    outputs, graph_loss = model(x_fold, ph_features, affinity_graphs, dyn_fold)
     if index is None:
         return outputs, graph_loss
     return outputs[index], graph_loss
@@ -120,6 +121,7 @@ def run_forward(model, x_fold, ph_features, affinity_graphs, index=None):
 def train_one_fold(
     model,
     x_fold,
+    dyn_fold,
     ph_features,
     affinity_graphs,
     labels_device,
@@ -146,7 +148,15 @@ def train_one_fold(
     for epoch in range(opt.epoch):
         model.train()
         optimizer.zero_grad()
-        train_logits, graph_loss = run_forward(model, x_fold, ph_features, affinity_graphs, train_ind)
+
+        train_logits, graph_loss = run_forward(
+            model=model,
+            x_fold=x_fold,
+            ph_features=ph_features,
+            affinity_graphs=affinity_graphs,
+            dyn_fold=dyn_fold,
+            index=train_ind,
+        )
         loss = loss_fn(train_logits, labels_device[train_ind]) + graph_loss
         loss.backward()
         optimizer.step()
@@ -156,7 +166,14 @@ def train_one_fold(
 
         model.eval()
         with torch.no_grad():
-            val_logits, val_graph_loss = run_forward(model, x_fold, ph_features, affinity_graphs, val_ind)
+            val_logits, val_graph_loss = run_forward(
+                model=model,
+                x_fold=x_fold,
+                ph_features=ph_features,
+                affinity_graphs=affinity_graphs,
+                dyn_fold=dyn_fold,
+                index=val_ind,
+            )
             val_loss = loss_fn(val_logits, labels_device[val_ind]) + val_graph_loss
             val_probs = logits_to_pos_probs(val_logits)
             val_threshold, val_metrics = find_best_threshold_by_bacc(val_probs, y[val_ind])
@@ -232,7 +249,18 @@ def train_one_fold(
     return best_metrics, best_threshold
 
 
-def evaluate_one_fold(model, x_fold, ph_features, affinity_graphs, y, test_ind, fold_model_path, threshold_path, fold):
+def evaluate_one_fold(
+    model,
+    x_fold,
+    dyn_fold,
+    ph_features,
+    affinity_graphs,
+    y,
+    test_ind,
+    fold_model_path,
+    threshold_path,
+    fold,
+):
     print(f" Number of testing samples {len(test_ind)}")
     print(" Start testing...")
     model.load_state_dict(torch.load(fold_model_path, map_location=model.device), strict=False)
@@ -244,7 +272,14 @@ def evaluate_one_fold(model, x_fold, ph_features, affinity_graphs, y, test_ind, 
 
     model.eval()
     with torch.no_grad():
-        logits, _ = run_forward(model, x_fold, ph_features, affinity_graphs, test_ind)
+        logits, _ = run_forward(
+            model=model,
+            x_fold=x_fold,
+            ph_features=ph_features,
+            affinity_graphs=affinity_graphs,
+            dyn_fold=dyn_fold,
+            index=test_ind,
+        )
         test_probs = logits_to_pos_probs(logits)
         test_metrics = eval_from_probs(test_probs, y[test_ind], threshold=best_threshold)
 
@@ -275,7 +310,7 @@ def stop_timer(timer_obj):
 
 
 if __name__ == "__main__":
-    settings = OptInit(model="MM_GTUNets_StaticCtrl_ThrBACC", dataset="ABIDE", atlas="aal")
+    settings = OptInit(model="MM_GTUNets_BaseA_ThrBACC", dataset="ABIDE", atlas="aal")
     opt = settings.initialize()
     settings.print_args()
 
@@ -285,6 +320,11 @@ if __name__ == "__main__":
     y = np.asarray(y, dtype=np.int64)
     ph_features = torch.from_numpy(np.asarray(ph_data, dtype=np.float32)).float()
     labels_device = torch.tensor(y, dtype=torch.long, device=opt.device)
+
+    dyn_raw_all = None
+    if opt.use_dyn:
+        dyn_raw_all = load_or_build_dynamic_raw_features(dl, opt).cpu().numpy().astype(np.float32)
+        print(f"Dynamic raw feature shape: {dyn_raw_all.shape}")
 
     n_folds = opt.folds
     cv_splits = dl.data_split(n_folds, val_ratio=0.1)
@@ -304,11 +344,21 @@ if __name__ == "__main__":
         train_ind, val_ind, test_ind = cv_splits[fold]
 
         x_fold = feature_selection(raw_x, y, train_ind, opt.node_dim)
+
+        dyn_fold = None
+        if opt.use_dyn:
+            dyn_fold_np, _, _ = fit_transform_dynamic_features(dyn_raw_all, train_ind, opt.dyn_pca_dim)
+            dyn_fold = torch.from_numpy(dyn_fold_np).float()
+            opt.dyn_feat_dim = dyn_fold.shape[1]
+            print(f"Fold {fold} dynamic feature shape after fold-safe transform: {dyn_fold.shape}")
+        else:
+            opt.dyn_feat_dim = None
+
         affinity_graphs = torch.from_numpy(
             create_reward_penalty_graph(ph_dict, y, train_ind, val_ind, test_ind, opt)
         ).float()
 
-        model = MM_GTUNets(opt, fold).to(opt.device)
+        model = MM_GTUNets(opt, fold, dyn_in_dim=opt.dyn_feat_dim).to(opt.device)
         print(model)
 
         loss_fn = torch.nn.CrossEntropyLoss()
@@ -328,6 +378,7 @@ if __name__ == "__main__":
             _, best_threshold = train_one_fold(
                 model=model,
                 x_fold=x_fold,
+                dyn_fold=dyn_fold,
                 ph_features=ph_features,
                 affinity_graphs=affinity_graphs,
                 labels_device=labels_device,
@@ -350,6 +401,7 @@ if __name__ == "__main__":
         test_metrics = evaluate_one_fold(
             model=model,
             x_fold=x_fold,
+            dyn_fold=dyn_fold,
             ph_features=ph_features,
             affinity_graphs=affinity_graphs,
             y=y,
@@ -380,7 +432,9 @@ if __name__ == "__main__":
     print("\r\n========================== Finish ==========================")
     if opt.train == 1:
         print("=> Average training time in {}-fold CV: {:.5f} s".format(n_folds, np.mean(times)))
-    print("=> Average selected threshold in {}-fold CV: {:.4f}({:.4f})".format(n_folds, np.mean(thresholds), np.var(thresholds)))
+    print("=> Average selected threshold in {}-fold CV: {:.4f}({:.4f})".format(
+        n_folds, np.mean(thresholds), np.var(thresholds)
+    ))
     print_result(opt, n_folds, accs, sens, spes, aucs, f1s, baccs=baccs)
     if opt.result_save:
         save_result(opt, n_folds, accs, sens, spes, aucs, f1s, baccs=baccs)
