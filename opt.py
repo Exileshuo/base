@@ -91,9 +91,9 @@ class OptInit:
         self.parser.add_argument('--deg', type=float, default=1e-4, help='graph_loss_degree')
         self.parser.add_argument('--val', type=float, default=1e-2, help='graph_loss_value')
 
-        # dynamic BaseA branch
+        # dynamic branch: late fusion only, no dynamic graph
         self.parser.add_argument('--use_dyn', type=str2bool, default=True,
-                                 help='whether to use dynamic branch in BaseA')
+                                 help='whether to use dynamic branch')
         self.parser.add_argument('--dyn_use_window', type=str2bool, default=True,
                                  help='use sliding-window dynamic FC summary')
         self.parser.add_argument('--dyn_use_inst', type=str2bool, default=True,
@@ -108,16 +108,12 @@ class OptInit:
                                  help='PCA dimension for dynamic features, fit on train fold only')
         self.parser.add_argument('--dyn_hidden', type=int, default=128,
                                  help='hidden dimension of dynamic encoder MLP')
-        self.parser.add_argument('--static_graph_alpha', type=float, default=0.7,
-                                 help='weight of static similarity graph in final graph')
-        self.parser.add_argument('--dyn_graph_alpha', type=float, default=0.3,
-                                 help='weight of dynamic similarity graph in final graph')
         self.parser.add_argument('--dyn_cache', type=str2bool, default=True,
                                  help='cache raw dynamic handcrafted features to disk')
 
         # model selection
-        self.parser.add_argument('--selection_metric', type=str, default='auc+bacc',
-                                 choices=['auc+bacc', 'auc'],
+        self.parser.add_argument('--selection_metric', type=str, default='bacc',
+                                 choices=['bacc', 'auc+bacc', 'auc'],
                                  help='model selection metric for validation checkpointing')
 
         # train parameter

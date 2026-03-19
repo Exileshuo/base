@@ -87,7 +87,7 @@ def build_dynamic_raw_features(timeseries_list: List[np.ndarray], opt) -> np.nda
             raise ValueError('At least one of dyn_use_window and dyn_use_inst must be True.')
         features.append(np.concatenate(comps, axis=0))
         if (idx + 1) % 50 == 0:
-            print(f"Dynamic raw features built for {idx + 1}/{len(timeseries_list)} subjects")
+            print(f'Dynamic raw features built for {idx + 1}/{len(timeseries_list)} subjects')
     return np.asarray(features, dtype=np.float32)
 
 
@@ -124,7 +124,7 @@ def get_dyn_cache_path(opt) -> str:
 def load_or_build_dynamic_raw_features(dl, opt) -> torch.Tensor:
     cache_path = get_dyn_cache_path(opt)
     if getattr(opt, 'dyn_cache', True) and os.path.exists(cache_path):
-        print(f"Loading cached dynamic raw features from: {cache_path}")
+        print(f'Loading cached dynamic raw features from: {cache_path}')
         dyn_raw = torch.load(cache_path)
         if torch.is_tensor(dyn_raw):
             dyn_raw = dyn_raw.cpu().numpy()
@@ -134,5 +134,5 @@ def load_or_build_dynamic_raw_features(dl, opt) -> torch.Tensor:
     dyn_raw = build_dynamic_raw_features(timeseries, opt)
     if getattr(opt, 'dyn_cache', True):
         torch.save(torch.tensor(dyn_raw, dtype=torch.float32), cache_path)
-        print(f"Saved dynamic raw features to: {cache_path}")
+        print(f'Saved dynamic raw features to: {cache_path}')
     return torch.tensor(dyn_raw, dtype=torch.float32)

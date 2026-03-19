@@ -41,14 +41,14 @@ def eval_from_probs(pos_probs, labels_np, threshold=0.5):
     auc_value = safe_auc_from_probs(pos_probs, labels_np)
 
     return {
-        "correct": int(tp + tn),
-        "acc": acc,
-        "sen": sen,
-        "spe": spe,
-        "f1": f1,
-        "auc": auc_value,
-        "bacc": bacc,
-        "threshold": float(threshold),
+        'correct': int(tp + tn),
+        'acc': acc,
+        'sen': sen,
+        'spe': spe,
+        'f1': f1,
+        'auc': auc_value,
+        'bacc': bacc,
+        'threshold': float(threshold),
     }
 
 
@@ -62,23 +62,21 @@ def find_best_threshold_by_bacc(pos_probs, labels_np, min_thr=0.05, max_thr=0.95
 
     best_metrics = None
     best_thr = 0.5
-
     for thr in thresholds:
         cur = eval_from_probs(pos_probs, labels_np, threshold=float(thr))
-
         if best_metrics is None:
             best_metrics = cur
             best_thr = float(thr)
             continue
 
         better = False
-        if cur["bacc"] > best_metrics["bacc"] + 1e-8:
+        if cur['bacc'] > best_metrics['bacc'] + 1e-8:
             better = True
-        elif abs(cur["bacc"] - best_metrics["bacc"]) <= 1e-8 and cur["auc"] > best_metrics["auc"] + 1e-8:
+        elif abs(cur['bacc'] - best_metrics['bacc']) <= 1e-8 and cur['auc'] > best_metrics['auc'] + 1e-8:
             better = True
         elif (
-            abs(cur["bacc"] - best_metrics["bacc"]) <= 1e-8
-            and abs(cur["auc"] - best_metrics["auc"]) <= 1e-8
+            abs(cur['bacc'] - best_metrics['bacc']) <= 1e-8
+            and abs(cur['auc'] - best_metrics['auc']) <= 1e-8
             and abs(float(thr) - 0.5) < abs(best_thr - 0.5)
         ):
             better = True
@@ -87,28 +85,28 @@ def find_best_threshold_by_bacc(pos_probs, labels_np, min_thr=0.05, max_thr=0.95
             best_metrics = cur
             best_thr = float(thr)
 
-    best_metrics["threshold"] = float(best_thr)
+    best_metrics['threshold'] = float(best_thr)
     return float(best_thr), best_metrics
 
 
 def is_better_metric(cur_metrics, best_metrics, tol=1e-6):
     if best_metrics is None:
         return True
-    if cur_metrics["bacc"] > best_metrics["bacc"] + tol:
+    if cur_metrics['bacc'] > best_metrics['bacc'] + tol:
         return True
-    if abs(cur_metrics["bacc"] - best_metrics["bacc"]) <= tol and cur_metrics["auc"] > best_metrics["auc"] + tol:
+    if abs(cur_metrics['bacc'] - best_metrics['bacc']) <= tol and cur_metrics['auc'] > best_metrics['auc'] + tol:
         return True
     if (
-        abs(cur_metrics["bacc"] - best_metrics["bacc"]) <= tol
-        and abs(cur_metrics["auc"] - best_metrics["auc"]) <= tol
-        and cur_metrics["acc"] > best_metrics["acc"] + tol
+        abs(cur_metrics['bacc'] - best_metrics['bacc']) <= tol
+        and abs(cur_metrics['auc'] - best_metrics['auc']) <= tol
+        and cur_metrics['acc'] > best_metrics['acc'] + tol
     ):
         return True
     return False
 
 
 def make_early_stop_value(metric_dict):
-    return -metric_dict["bacc"]
+    return -metric_dict['bacc']
 
 
 def run_forward(model, x_fold, ph_features, affinity_graphs, dyn_fold, index=None):
@@ -135,7 +133,6 @@ def train_one_fold(
     fold_model_path,
     threshold_path,
     early_stopping,
-    opt,
 ):
     print(f" Number of training samples {len(train_ind)}")
     print(f" Number of validation samples {len(val_ind)}")
@@ -145,18 +142,10 @@ def train_one_fold(
     best_epoch = -1
     best_threshold = 0.5
 
-    for epoch in range(opt.epoch):
+    for epoch in range(model.args.epoch):
         model.train()
         optimizer.zero_grad()
-
-        train_logits, graph_loss = run_forward(
-            model=model,
-            x_fold=x_fold,
-            ph_features=ph_features,
-            affinity_graphs=affinity_graphs,
-            dyn_fold=dyn_fold,
-            index=train_ind,
-        )
+        train_logits, graph_loss = run_forward(model, x_fold, ph_features, affinity_graphs, dyn_fold, train_ind)
         loss = loss_fn(train_logits, labels_device[train_ind]) + graph_loss
         loss.backward()
         optimizer.step()
@@ -166,44 +155,37 @@ def train_one_fold(
 
         model.eval()
         with torch.no_grad():
-            val_logits, val_graph_loss = run_forward(
-                model=model,
-                x_fold=x_fold,
-                ph_features=ph_features,
-                affinity_graphs=affinity_graphs,
-                dyn_fold=dyn_fold,
-                index=val_ind,
-            )
+            val_logits, val_graph_loss = run_forward(model, x_fold, ph_features, affinity_graphs, dyn_fold, val_ind)
             val_loss = loss_fn(val_logits, labels_device[val_ind]) + val_graph_loss
             val_probs = logits_to_pos_probs(val_logits)
             val_threshold, val_metrics = find_best_threshold_by_bacc(val_probs, y[val_ind])
 
         if writer is not None:
-            writer.add_scalar("train/loss", loss.item(), epoch)
-            writer.add_scalar("train/acc@0.5", train_metrics["acc"], epoch)
-            writer.add_scalar("train/auc", train_metrics["auc"], epoch)
-            writer.add_scalar("train/bacc@0.5", train_metrics["bacc"], epoch)
+            writer.add_scalar('train/loss', loss.item(), epoch)
+            writer.add_scalar('train/acc@0.5', train_metrics['acc'], epoch)
+            writer.add_scalar('train/auc', train_metrics['auc'], epoch)
+            writer.add_scalar('train/bacc@0.5', train_metrics['bacc'], epoch)
 
-            writer.add_scalar("val/loss", val_loss.item(), epoch)
-            writer.add_scalar("val/acc@best_thr", val_metrics["acc"], epoch)
-            writer.add_scalar("val/auc", val_metrics["auc"], epoch)
-            writer.add_scalar("val/bacc@best_thr", val_metrics["bacc"], epoch)
-            writer.add_scalar("val/f1@best_thr", val_metrics["f1"], epoch)
-            writer.add_scalar("val/best_threshold", val_threshold, epoch)
+            writer.add_scalar('val/loss', val_loss.item(), epoch)
+            writer.add_scalar('val/acc@best_thr', val_metrics['acc'], epoch)
+            writer.add_scalar('val/auc', val_metrics['auc'], epoch)
+            writer.add_scalar('val/bacc@best_thr', val_metrics['bacc'], epoch)
+            writer.add_scalar('val/f1@best_thr', val_metrics['f1'], epoch)
+            writer.add_scalar('val/best_threshold', val_threshold, epoch)
 
-        if epoch % opt.print_freq == 0:
-            lr = optimizer.state_dict()["param_groups"][0]["lr"]
+        if epoch % model.args.print_freq == 0:
+            lr = optimizer.state_dict()['param_groups'][0]['lr']
             print(
-                "Epoch: {},\tlr: {:.5f},\ttrain loss: {:.5f},\ttrain acc@0.5: {:.5f},\t"
-                "val loss: {:.5f},\tval auc: {:.5f},\tval bacc(best_thr={:.2f}): {:.5f}".format(
+                'Epoch: {},\tlr: {:.5f},\ttrain loss: {:.5f},\ttrain acc@0.5: {:.5f},\t'
+                'val loss: {:.5f},\tval auc: {:.5f},\tval bacc(best_thr={:.2f}): {:.5f}'.format(
                     epoch,
                     lr,
                     loss.item(),
-                    train_metrics["acc"],
+                    train_metrics['acc'],
                     val_loss.item(),
-                    val_metrics["auc"],
+                    val_metrics['auc'],
                     val_threshold,
-                    val_metrics["bacc"],
+                    val_metrics['bacc'],
                 )
             )
 
@@ -211,58 +193,44 @@ def train_one_fold(
             best_metrics = val_metrics.copy()
             best_epoch = epoch
             best_threshold = float(val_threshold)
-
-            if opt.model_save:
-                os.makedirs(opt.ckpt_path, exist_ok=True)
-                torch.save(model.state_dict(), fold_model_path)
-                np.save(threshold_path, np.array([best_threshold], dtype=np.float32))
-                print(
-                    "Epoch:{} ✔ Saved model to:{} (best by val BACC/AUC: {:.5f}/{:.5f}, thr={:.2f})".format(
-                        epoch,
-                        fold_model_path,
-                        val_metrics["bacc"],
-                        val_metrics["auc"],
-                        best_threshold,
-                    )
+            os.makedirs(model.args.ckpt_path, exist_ok=True)
+            torch.save(model.state_dict(), fold_model_path)
+            np.save(threshold_path, np.array([best_threshold], dtype=np.float32))
+            print(
+                'Epoch:{} ✔ Saved model to:{} (best by val BACC/AUC: {:.5f}/{:.5f}, thr={:.2f})'.format(
+                    epoch,
+                    fold_model_path,
+                    val_metrics['bacc'],
+                    val_metrics['auc'],
+                    best_threshold,
                 )
+            )
 
-        early_stop_value = make_early_stop_value(val_metrics)
-        early_stopping(early_stop_value, model)
+        early_stopping(make_early_stop_value(val_metrics), model)
         if early_stopping.early_stop:
-            print("Early stopping")
+            print('Early stopping')
             break
 
     if best_metrics is None:
-        best_metrics = {"acc": 0.0, "auc": 0.0, "bacc": 0.0, "sen": 0.0, "spe": 0.0, "f1": 0.0}
+        best_metrics = {'acc': 0.0, 'auc': 0.0, 'bacc': 0.0, 'sen': 0.0, 'spe': 0.0, 'f1': 0.0}
         best_threshold = 0.5
 
     print(
-        "\r\n => Fold {} best epoch {}, val_acc {:.5f}, val_auc {:.5f}, val_bacc {:.5f}, val_thr {:.2f}\n".format(
+        '\r\n => Fold {} best epoch {}, val_acc {:.5f}, val_auc {:.5f}, val_bacc {:.5f}, val_thr {:.2f}\n'.format(
             fold,
             best_epoch,
-            best_metrics["acc"],
-            best_metrics["auc"],
-            best_metrics["bacc"],
+            best_metrics['acc'],
+            best_metrics['auc'],
+            best_metrics['bacc'],
             best_threshold,
         )
     )
     return best_metrics, best_threshold
 
 
-def evaluate_one_fold(
-    model,
-    x_fold,
-    dyn_fold,
-    ph_features,
-    affinity_graphs,
-    y,
-    test_ind,
-    fold_model_path,
-    threshold_path,
-    fold,
-):
+def evaluate_one_fold(model, x_fold, dyn_fold, ph_features, affinity_graphs, y, test_ind, fold_model_path, threshold_path, fold):
     print(f" Number of testing samples {len(test_ind)}")
-    print(" Start testing...")
+    print(' Start testing...')
     model.load_state_dict(torch.load(fold_model_path, map_location=model.device), strict=False)
 
     if os.path.exists(threshold_path):
@@ -272,45 +240,38 @@ def evaluate_one_fold(
 
     model.eval()
     with torch.no_grad():
-        logits, _ = run_forward(
-            model=model,
-            x_fold=x_fold,
-            ph_features=ph_features,
-            affinity_graphs=affinity_graphs,
-            dyn_fold=dyn_fold,
-            index=test_ind,
-        )
+        logits, _ = run_forward(model, x_fold, ph_features, affinity_graphs, dyn_fold, test_ind)
         test_probs = logits_to_pos_probs(logits)
         test_metrics = eval_from_probs(test_probs, y[test_ind], threshold=best_threshold)
 
     print(
-        " Fold {} test accuracy {:.5f}, AUC {:.5f}, BACC {:.5f}, threshold {:.2f}".format(
-            fold, test_metrics["acc"], test_metrics["auc"], test_metrics["bacc"], best_threshold
+        ' Fold {} test accuracy {:.5f}, AUC {:.5f}, BACC {:.5f}, threshold {:.2f}'.format(
+            fold, test_metrics['acc'], test_metrics['auc'], test_metrics['bacc'], best_threshold
         )
     )
     return test_metrics
 
 
 def start_timer(device):
-    if device.type == "cuda":
+    if device.type == 'cuda':
         start = torch.cuda.Event(enable_timing=True)
         end = torch.cuda.Event(enable_timing=True)
         start.record()
-        return ("cuda", start, end)
-    return ("cpu", time.perf_counter(), None)
+        return ('cuda', start, end)
+    return ('cpu', time.perf_counter(), None)
 
 
 def stop_timer(timer_obj):
     timer_type, start, end = timer_obj
-    if timer_type == "cuda":
+    if timer_type == 'cuda':
         end.record()
         torch.cuda.synchronize()
         return start.elapsed_time(end) / 1000.0
     return time.perf_counter() - start
 
 
-if __name__ == "__main__":
-    settings = OptInit(model="MM_GTUNets_BaseA_ThrBACC", dataset="ABIDE", atlas="aal")
+if __name__ == '__main__':
+    settings = OptInit(model='MM_GTUNets_StaticLateDyn_ThrBACC', dataset='ABIDE', atlas='aal')
     opt = settings.initialize()
     settings.print_args()
 
@@ -324,12 +285,11 @@ if __name__ == "__main__":
     dyn_raw_all = None
     if opt.use_dyn:
         dyn_raw_all = load_or_build_dynamic_raw_features(dl, opt).cpu().numpy().astype(np.float32)
-        print(f"Dynamic raw feature shape: {dyn_raw_all.shape}")
+        print(f'Dynamic raw feature shape: {dyn_raw_all.shape}')
 
     n_folds = opt.folds
     cv_splits = dl.data_split(n_folds, val_ratio=0.1)
 
-    corrects = np.zeros(n_folds, dtype=np.int32)
     accs = np.zeros(n_folds, dtype=np.float32)
     sens = np.zeros(n_folds, dtype=np.float32)
     spes = np.zeros(n_folds, dtype=np.float32)
@@ -340,7 +300,7 @@ if __name__ == "__main__":
     thresholds = np.zeros(n_folds, dtype=np.float32)
 
     for fold in range(n_folds):
-        print(f"\r\n========================== Fold {fold} ==========================")
+        print(f'\r\n========================== Fold {fold} ==========================')
         train_ind, val_ind, test_ind = cv_splits[fold]
 
         x_fold = feature_selection(raw_x, y, train_ind, opt.node_dim)
@@ -350,7 +310,7 @@ if __name__ == "__main__":
             dyn_fold_np, _, _ = fit_transform_dynamic_features(dyn_raw_all, train_ind, opt.dyn_pca_dim)
             dyn_fold = torch.from_numpy(dyn_fold_np).float()
             opt.dyn_feat_dim = dyn_fold.shape[1]
-            print(f"Fold {fold} dynamic feature shape after fold-safe transform: {dyn_fold.shape}")
+            print(f'Fold {fold} dynamic feature shape after fold-safe transform: {dyn_fold.shape}')
         else:
             opt.dyn_feat_dim = None
 
@@ -365,12 +325,12 @@ if __name__ == "__main__":
         optimizer = torch.optim.Adam(model.parameters(), lr=opt.lr, weight_decay=opt.wd)
         early_stopping = EarlyStopping(patience=opt.early_stop, verbose=True)
 
-        fold_model_path = os.path.join(opt.ckpt_path, f"fold{fold}.pth")
-        threshold_path = os.path.join(opt.ckpt_path, f"fold{fold}_best_threshold.npy")
+        fold_model_path = os.path.join(opt.ckpt_path, f'fold{fold}.pth')
+        threshold_path = os.path.join(opt.ckpt_path, f'fold{fold}_best_threshold.npy')
 
         writer = None
         if opt.log_save:
-            writer = SummaryWriter(f"{opt.logdir}/{opt.model}_{opt.dataset}_{opt.atlas}_log/{fold}")
+            writer = SummaryWriter(f'{opt.logdir}/{opt.model}_{opt.dataset}_{opt.atlas}_log/{fold}')
 
         if opt.train == 1:
             timer_obj = start_timer(opt.device)
@@ -392,11 +352,10 @@ if __name__ == "__main__":
                 fold_model_path=fold_model_path,
                 threshold_path=threshold_path,
                 early_stopping=early_stopping,
-                opt=opt,
             )
             thresholds[fold] = best_threshold
             times[fold] = stop_timer(timer_obj)
-            print(f"Training time of {fold}-fold data: {times[fold]:.5f} s\n")
+            print(f'Training time of {fold}-fold data: {times[fold]:.5f} s\n')
 
         test_metrics = evaluate_one_fold(
             model=model,
@@ -411,28 +370,27 @@ if __name__ == "__main__":
             fold=fold,
         )
 
-        corrects[fold] = int(test_metrics["correct"])
-        accs[fold] = test_metrics["acc"]
-        sens[fold] = test_metrics["sen"]
-        spes[fold] = test_metrics["spe"]
-        baccs[fold] = test_metrics["bacc"]
-        f1s[fold] = test_metrics["f1"]
-        aucs[fold] = test_metrics["auc"]
-        thresholds[fold] = test_metrics["threshold"]
+        accs[fold] = test_metrics['acc']
+        sens[fold] = test_metrics['sen']
+        spes[fold] = test_metrics['spe']
+        baccs[fold] = test_metrics['bacc']
+        f1s[fold] = test_metrics['f1']
+        aucs[fold] = test_metrics['auc']
+        thresholds[fold] = test_metrics['threshold']
 
-        print(f"img_weight: {model.img_weight}")
-        print(f"ph_weight: {model.ph_weight}")
-        print(f"static_weight: {model.static_weight}")
-        print(f"dyn_weight: {model.dyn_weight}")
-        print(f"scores_weight: {opt.scores}:{model.rp_attention.weights.data}")
+        print(f'img_weight: {model.img_weight}')
+        print(f'ph_weight: {model.ph_weight}')
+        print(f'static_weight: {model.static_weight}')
+        print(f'dyn_weight: {model.dyn_weight}')
+        print(f'scores_weight: {opt.scores}:{model.rp_attention.weights.data}')
 
         if writer is not None:
             writer.close()
 
-    print("\r\n========================== Finish ==========================")
+    print('\r\n========================== Finish ==========================')
     if opt.train == 1:
-        print("=> Average training time in {}-fold CV: {:.5f} s".format(n_folds, np.mean(times)))
-    print("=> Average selected threshold in {}-fold CV: {:.4f}({:.4f})".format(
+        print('=> Average training time in {}-fold CV: {:.5f} s'.format(n_folds, np.mean(times)))
+    print('=> Average selected threshold in {}-fold CV: {:.4f}({:.4f})'.format(
         n_folds, np.mean(thresholds), np.var(thresholds)
     ))
     print_result(opt, n_folds, accs, sens, spes, aucs, f1s, baccs=baccs)

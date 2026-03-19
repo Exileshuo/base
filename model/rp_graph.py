@@ -1,4 +1,3 @@
-
 import numpy as np
 
 
@@ -48,6 +47,7 @@ def create_reward_penalty_graph(ph_dict, labels, train_idx, val_idx, test_idx, a
                 vi = _safe_float(label_dict[i])
                 if vi is None:
                     continue
+
                 for j in train_idx:
                     vj = _safe_float(label_dict[j])
                     if vj is None:
@@ -57,11 +57,13 @@ def create_reward_penalty_graph(ph_dict, labels, train_idx, val_idx, test_idx, a
                             reward_graph[l, i, j] += 1.0
                         else:
                             penalty_graph[l, i, j] += 1.0
+
                 for k in val_idx:
                     vk = _safe_float(label_dict[k])
                     if vk is not None and abs(vi - vk) < 2:
                         motivation_graph[l, i, k] += 1.0
                         motivation_graph[l, k, i] += 1.0
+
                 for v in test_idx:
                     vv = _safe_float(label_dict[v])
                     if vv is not None and abs(vi - vv) < 2:
@@ -101,11 +103,13 @@ def create_reward_penalty_graph(ph_dict, labels, train_idx, val_idx, test_idx, a
                         reward_graph[l, i, j] += 1.0
                     else:
                         penalty_graph[l, i, j] += 1.0
+
                 for k in val_idx:
                     vk = label_dict[k]
                     if _same_categorical(vi, vk):
                         motivation_graph[l, i, k] += 1.0
                         motivation_graph[l, k, i] += 1.0
+
                 for v in test_idx:
                     vv = label_dict[v]
                     if _same_categorical(vi, vv):
