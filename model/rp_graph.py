@@ -1,97 +1,180 @@
 import numpy as np
 
 
+def _is_missing(v):
+    if v is None:
+        return True
+    if isinstance(v, str):
+        vv = v.strip().lower()
+        if vv in {"", "nan", "n/a", "na", "none", "-1"}:
+            return True
+    return False
+
+
+def _safe_float(v):
+    if _is_missing(v):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _same_categorical(a, b):
+    if _is_missing(a) or _is_missing(b):
+        return False
+    return a == b
+
+
 def create_reward_penalty_graph(ph_dict, labels, train_idx, val_idx, test_idx, args):
+    """
+    Build reward / penalty / motivation graphs.
+
+    Return shape:
+        (num_scores, 3, num_nodes, num_nodes)
+
+    channels:
+        0 -> reward graph
+        1 -> penalty graph
+        2 -> motivation graph
+    """
     scores = args.scores
     num_nodes = len(labels)
 
-    # reward graph: subjects i and j have the same label and score, r(i,j) + 1
-    # penalty_graph: subjects i and j have different labels but the same scores, p(i,j) + 1
-    # motivation_graph: the labels of subjects i and j are unknown and their scores are the same, m(i,j) + 1
-    reward_graph = np.zeros((len(scores), num_nodes, num_nodes))
-    penalty_graph = np.zeros((len(scores), num_nodes, num_nodes))
-    motivation_graph = np.zeros((len(scores), num_nodes, num_nodes))
+    reward_graph = np.zeros((len(scores), num_nodes, num_nodes), dtype=np.float32)
+    penalty_graph = np.zeros((len(scores), num_nodes, num_nodes), dtype=np.float32)
+    motivation_graph = np.zeros((len(scores), num_nodes, num_nodes), dtype=np.float32)
+
+    train_idx = np.asarray(train_idx)
+    val_idx = np.asarray(val_idx)
+    test_idx = np.asarray(test_idx)
 
     for l, score in enumerate(scores):
         label_dict = ph_dict[score]
-        if score in [args.ages, 'FIQ']:
+        is_numeric_score = score in [args.ages, 'FIQ']
+
+        if is_numeric_score:
+            # ---------- train-train: reward / penalty ----------
             for i in train_idx:
+                vi = _safe_float(label_dict[i])
+                if vi is None:
+                    continue
+
                 for j in train_idx:
-                    try:
-                        val = abs(float(label_dict[i]) - float(label_dict[j]))
-                        if val < 2 and (labels[i] == labels[j]):
-                            reward_graph[l, i, j] += 1
-                        elif val < 2 and (labels[i] != labels[j]):
-                            penalty_graph[l, i, j] += 1
-                    except ValueError:  # missing label
-                        pass
-                for k in val_idx:
-                    try:
-                        val = abs(float(label_dict[i]) - float(label_dict[k]))
-                        if val < 2:
-                            motivation_graph[l, i, k] += 1
-                            motivation_graph[l, k, i] += 1
-                    except ValueError:  # missing label
-                        pass
-                for v in test_idx:
-                    try:
-                        val = abs(float(label_dict[i]) - float(label_dict[v]))
-                        if val < 2:
-                            motivation_graph[l, i, v] += 1
-                            motivation_graph[l, v, i] += 1
-                    except ValueError:  # missing label
-                        pass
+                    vj = _safe_float(label_dict[j])
+                    if vj is None:
+                        continue
 
+                    if abs(vi - vj) < 2:
+                        if labels[i] == labels[j]:
+                            reward_graph[l, i, j] += 1.0
+                        else:
+                            penalty_graph[l, i, j] += 1.0
+
+                # ---------- train-val: motivation ----------
+                for k in val_idx:
+                    vk = _safe_float(label_dict[k])
+                    if vk is None:
+                        continue
+                    if abs(vi - vk) < 2:
+                        motivation_graph[l, i, k] += 1.0
+                        motivation_graph[l, k, i] += 1.0
+
+                # ---------- train-test: motivation ----------
+                for v in test_idx:
+                    vv = _safe_float(label_dict[v])
+                    if vv is None:
+                        continue
+                    if abs(vi - vv) < 2:
+                        motivation_graph[l, i, v] += 1.0
+                        motivation_graph[l, v, i] += 1.0
+
+            # ---------- val-val / val-test ----------
             for i in val_idx:
-                for k in val_idx:
-                    try:
-                        val = abs(float(label_dict[i]) - float(label_dict[k]))
-                        if val < 2:
-                            motivation_graph[l, i, k] += 1
-                    except ValueError:  # missing label
-                        pass
-                for v in test_idx:
-                    try:
-                        val = abs(float(label_dict[i]) - float(label_dict[v]))
-                        if val < 2:
-                            motivation_graph[l, i, v] += 1
-                            motivation_graph[l, v, i] += 1
-                    except ValueError:  # missing label
-                        pass
+                vi = _safe_float(label_dict[i])
+                if vi is None:
+                    continue
 
-            for i in test_idx:
+                for k in val_idx:
+                    vk = _safe_float(label_dict[k])
+                    if vk is None:
+                        continue
+                    if abs(vi - vk) < 2:
+                        motivation_graph[l, i, k] += 1.0
+
                 for v in test_idx:
-                    try:
-                        val = abs(float(label_dict[i]) - float(label_dict[v]))
-                        if val < 2:
-                            motivation_graph[l, i, v] += 1
-                    except ValueError:  # missing label
-                        pass
+                    vv = _safe_float(label_dict[v])
+                    if vv is None:
+                        continue
+                    if abs(vi - vv) < 2:
+                        motivation_graph[l, i, v] += 1.0
+                        motivation_graph[l, v, i] += 1.0
+
+            # ---------- test-test ----------
+            for i in test_idx:
+                vi = _safe_float(label_dict[i])
+                if vi is None:
+                    continue
+
+                for v in test_idx:
+                    vv = _safe_float(label_dict[v])
+                    if vv is None:
+                        continue
+                    if abs(vi - vv) < 2:
+                        motivation_graph[l, i, v] += 1.0
 
         else:
+            # ---------- train-train: reward / penalty ----------
             for i in train_idx:
+                vi = label_dict[i]
+
                 for j in train_idx:
-                    if (label_dict[i] == label_dict[j]) and (labels[i] == labels[j]):
-                        reward_graph[l, i, j] += 1
-                    elif (label_dict[i] == label_dict[j]) and (labels[i] != labels[j]):
-                        penalty_graph[l, i, j] += 1
-                for k in val_idx:
-                    motivation_graph[l, i, k] += 1
-                    motivation_graph[l, k, i] += 1
-                for v in test_idx:
-                    motivation_graph[l, i, v] += 1
-                    motivation_graph[l, v, i] += 1
+                    vj = label_dict[j]
+                    if not _same_categorical(vi, vj):
+                        continue
 
+                    if labels[i] == labels[j]:
+                        reward_graph[l, i, j] += 1.0
+                    else:
+                        penalty_graph[l, i, j] += 1.0
+
+                # ---------- train-val: motivation ----------
+                for k in val_idx:
+                    vk = label_dict[k]
+                    if _same_categorical(vi, vk):
+                        motivation_graph[l, i, k] += 1.0
+                        motivation_graph[l, k, i] += 1.0
+
+                # ---------- train-test: motivation ----------
+                for v in test_idx:
+                    vv = label_dict[v]
+                    if _same_categorical(vi, vv):
+                        motivation_graph[l, i, v] += 1.0
+                        motivation_graph[l, v, i] += 1.0
+
+            # ---------- val-val / val-test ----------
             for i in val_idx:
+                vi = label_dict[i]
+
                 for k in val_idx:
-                    motivation_graph[l, i, k] += 1
-                for v in test_idx:
-                    motivation_graph[l, i, v] += 1
-                    motivation_graph[l, v, i] += 1
+                    vk = label_dict[k]
+                    if _same_categorical(vi, vk):
+                        motivation_graph[l, i, k] += 1.0
 
+                for v in test_idx:
+                    vv = label_dict[v]
+                    if _same_categorical(vi, vv):
+                        motivation_graph[l, i, v] += 1.0
+                        motivation_graph[l, v, i] += 1.0
+
+            # ---------- test-test ----------
             for i in test_idx:
-                for v in test_idx:
-                    motivation_graph[l, i, v] += 1
+                vi = label_dict[i]
 
-        final_graph = np.stack((reward_graph, penalty_graph, motivation_graph), axis=1)
-        return final_graph
+                for v in test_idx:
+                    vv = label_dict[v]
+                    if _same_categorical(vi, vv):
+                        motivation_graph[l, i, v] += 1.0
+
+    final_graph = np.stack((reward_graph, penalty_graph, motivation_graph), axis=1).astype(np.float32)
+    return final_graph
